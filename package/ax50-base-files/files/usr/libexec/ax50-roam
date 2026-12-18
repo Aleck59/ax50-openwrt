@@ -1,0 +1,93 @@
+#!/bin/sh
+# AX50, GSWIP-L, FID 0. Порт 0 ведёт к CPU, номер проводного порта задаёт администратор.
+# При перезапуске hostapd можно пропустить событие, поэтому сверяем списки станций.
+
+bridge=/sys/class/net/br-lan/brif
+
+stations() {
+	local ifname dump
+	for ifname in wlan0.0 wlan2.0; do
+		[ -d "$bridge/$ifname" ] || continue
+		dump=$(iw dev "$ifname" station dump 2>/dev/null) || return 1
+		printf '%s\n' "$dump" | awk '
+			function emit() { if (mac && auth) print mac, age }
+			$1 == "Station" { emit(); mac = $2; auth = 0; age = -1 }
+			$1 == "authorized:" { auth = ($2 == "yes") }
+			$1 == "connected" && $2 == "time:" && $3 ~ /^[0-9]+$/ { age = $3 }
+			END { emit() }
+		'
+	done
+}
+
+refresh() {
+	local action="$1" mac="$2" port entry
+	[ "${#mac}" -eq 17 ] && printf '%s\n' "$mac" | grep -Eq '^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$' || return 0
+	port=$(uci -q get ax50_roam.main.uplink_port) || return 0
+	case "$port" in [1-5]) ;; *) return 0 ;; esac
+
+	# При ошибке чтения или неполном ответе оставляем таблицу как есть.
+	entry=$(switch_cli dev=0 GSW_MAC_TABLE_ENTRY_QUERY nFId=0 "nMAC=$mac" 2>/dev/null) || return 0
+	entry=$(printf '%s\n' "$entry" | awk '
+		$1 == "bFound:" { found = $2 }
+		$1 == "nPortId:" { port = $2 }
+		$1 == "bStaticEntry:" { static_entry = $2 }
+		END { if (found == "1" && static_entry == "FALSE") print port }
+	')
+	case "$action:$entry" in
+		"AP-STA-CONNECTED:0x$port"|AP-STA-DISCONNECTED:0x0) ;;
+		*) return 0 ;;
+	esac
+	if switch_cli dev=0 GSW_MAC_TABLE_ENTRY_REMOVE nFId=0 "nMAC=$mac" >/dev/null 2>&1; then
+		logger -t ax50-roam "$action: обновлена динамическая запись порта $entry"
+	fi
+}
+
+# При быстром возврате на тот же BSSID список MAC не меняется, но время
+# подключения сбрасывается. Если станция видна на обоих радио, берём
+# самую свежую сессию. Значение -1 означает, что драйвер не передал время.
+changes() {
+	printf '%s\n--\n%s\n' "$1" "$2" | awk '
+		/^--$/ { second = 1; next }
+		NF != 2 { next }
+		!second {
+			if (!($1 in old) || $2 < old[$1]) old[$1] = $2 + 0
+			next
+		}
+		{ if (!($1 in cur) || $2 < cur[$1]) cur[$1] = $2 + 0 }
+		END {
+			for (m in cur)
+				if (!(m in old) || (cur[m] >= 0 && cur[m] < old[m]))
+					print "AP-STA-CONNECTED", m
+			for (m in old)
+				if (!(m in cur)) print "AP-STA-DISCONNECTED", m
+		}
+	'
+}
+
+reconcile() {
+	local previous='' current action mac
+	while :; do
+		if current=$(stations) && [ "$current" != "$previous" ]; then
+			changes "$previous" "$current" | while read -r action mac; do
+				refresh "$action" "$mac"
+			done
+			previous=$current
+		fi
+		sleep 2
+	done
+}
+
+case "$1" in
+	reconcile) reconcile ;;
+	wlan0.0|wlan2.0)
+		case "$2" in AP-STA-CONNECTED|AP-STA-DISCONNECTED) ;; *) exit 0 ;; esac
+		[ -d "$bridge/$1" ] || exit 0
+		current=$(stations) || exit 0
+		if printf '%s\n' "$current" | cut -d ' ' -f 1 | grep -Fqx -e "$3"; then
+			[ "$2" = AP-STA-CONNECTED ] || exit 0
+		else
+			[ "$2" = AP-STA-DISCONNECTED ] || exit 0
+		fi
+		refresh "$2" "$3"
+		;;
+esac
