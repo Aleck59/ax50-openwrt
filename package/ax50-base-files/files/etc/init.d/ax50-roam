@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# Обновление таблицы MAC при переходах между точками доступа.
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	local iface port enabled
+	config_load ax50_roam
+	config_get_bool enabled main enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get port main uplink_port
+	case "$port" in
+		[1-5]) ;;
+		*) logger -t ax50-roam 'Проверьте ax50_roam.main.uplink_port'; return 1 ;;
+	esac
+
+	for iface in wlan0.0 wlan2.0; do
+		procd_open_instance "$iface"
+		procd_set_param command /usr/sbin/hostapd_cli -i "$iface" -G 2 -a /usr/libexec/ax50-roam
+		procd_set_param respawn 3600 2 0
+		procd_close_instance
+	done
+
+	procd_open_instance reconcile
+	procd_set_param command /usr/libexec/ax50-roam reconcile
+	procd_set_param respawn
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger ax50_roam
+}

@@ -1,0 +1,80 @@
+#!/bin/sh
+# AX50, GSWIP-L, FID 0. Порт 0 ведёт к CPU, номер проводного порта задаёт администратор.
+# При перезапуске hostapd можно пропустить событие, поэтому сверяем списки станций.
+
+bridge=/sys/class/net/br-lan/brif
+
+stations() {
+	local ifname dump
+	for ifname in wlan0.0 wlan2.0; do
+		[ -d "$bridge/$ifname" ] || continue
+		dump=$(iw dev "$ifname" station dump 2>/dev/null) || return 1
+		printf '%s\n' "$dump" | awk '
+			$1 == "Station" { mac = $2 }
+			$1 == "authorized:" && $2 == "yes" && mac { print mac }
+		'
+	done
+}
+
+refresh() {
+	local action="$1" mac="$2" port entry
+	[ "${#mac}" -eq 17 ] && printf '%s\n' "$mac" | grep -Eq '^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$' || return 0
+	port=$(uci -q get ax50_roam.main.uplink_port) || return 0
+	case "$port" in [1-5]) ;; *) return 0 ;; esac
+
+	# При ошибке чтения или неполном ответе оставляем таблицу как есть.
+	entry=$(switch_cli dev=0 GSW_MAC_TABLE_ENTRY_QUERY nFId=0 "nMAC=$mac" 2>/dev/null) || return 0
+	entry=$(printf '%s\n' "$entry" | awk '
+		$1 == "bFound:" { found = $2 }
+		$1 == "nPortId:" { port = $2 }
+		$1 == "bStaticEntry:" { static_entry = $2 }
+		END { if (found == "1" && static_entry == "FALSE") print port }
+	')
+	case "$action:$entry" in
+		"AP-STA-CONNECTED:0x$port"|AP-STA-DISCONNECTED:0x0) ;;
+		*) return 0 ;;
+	esac
+	if switch_cli dev=0 GSW_MAC_TABLE_ENTRY_REMOVE nFId=0 "nMAC=$mac" >/dev/null 2>&1; then
+		logger -t ax50-roam "$action: обновлена динамическая запись порта $entry"
+	fi
+}
+
+# Одна станция может ненадолго оказаться в списках обоих радиомодулей.
+contains() {
+	printf '%s\n' "$1" | grep -Fqx -e "$2"
+}
+
+reconcile() {
+	local previous='' current mac
+	while :; do
+		if current=$(stations) &&
+		   current=$(printf '%s\n' "$current" | sort -u) &&
+		   [ "$current" != "$previous" ]; then
+			for mac in $current; do
+				contains "$previous" "$mac" && continue
+				refresh AP-STA-CONNECTED "$mac"
+			done
+			for mac in $previous; do
+				contains "$current" "$mac" && continue
+				refresh AP-STA-DISCONNECTED "$mac"
+			done
+			previous=$current
+		fi
+		sleep 2
+	done
+}
+
+case "$1" in
+	reconcile) reconcile ;;
+	wlan0.0|wlan2.0)
+		case "$2" in AP-STA-CONNECTED|AP-STA-DISCONNECTED) ;; *) exit 0 ;; esac
+		[ -d "$bridge/$1" ] || exit 0
+		current=$(stations) || exit 0
+		if contains "$current" "$3"; then
+			[ "$2" = AP-STA-CONNECTED ] || exit 0
+		else
+			[ "$2" = AP-STA-DISCONNECTED ] || exit 0
+		fi
+		refresh "$2" "$3"
+		;;
+esac

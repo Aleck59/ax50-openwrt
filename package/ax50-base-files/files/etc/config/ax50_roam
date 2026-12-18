@@ -1,0 +1,5 @@
+# Только для точки доступа с проводным подключением к основной сети.
+# Номер порта GSWIP-L нужно проверить через switch_cli (см. docs/packages.md).
+config roam 'main'
+	option enabled '0'
+	option uplink_port ''
