@@ -16,6 +16,7 @@ cat > iw <<'EOF'
 [ "$2" != "${FAIL_RADIO:-}" ] || exit 1
 [ "$2" = "${RADIO:-wlan2.0}" ] || [ "$2" = "${SECOND:-}" ] || exit 0
 printf 'Station %s (on %s)\n\tauthorized:\t%s\n' "$MAC" "$2" "${AUTH:-yes}"
+if [ -n "${AGE:-}" ]; then printf '\tconnected time:\t%s seconds\n' "$AGE"; fi
 EOF
 cat > uci <<'EOF'
 #!/bin/sh
@@ -73,15 +74,19 @@ sleep() {
 	step=$((step + 1))
 	case "$step" in
 		1) export SECOND=none FAIL_RADIO=wlan0.0 PORT=0x0 ;;
-		2) export FAIL_RADIO=none ;;
-		3) export RADIO=none ;;
-		4) exit 0 ;;
+		2) export FAIL_RADIO=none AGE=48 PORT=0x5 ;;
+		# За один интервал произошли отключение и повторный вход с тем же MAC.
+		3) export AGE=1 ;;
+		4) export AGE=3 ;;
+		5) export RADIO=none PORT=0x0 ;;
+		6) exit 0 ;;
 	esac
 }
 EOF
 cat handler >> poll
 : > actions
-SECOND=wlan0.0 sh poll reconcile
+SECOND=wlan0.0 AGE=44 sh poll reconcile
 [ "$(cat actions)" = "$remove
+$remove
 $remove" ]
 echo 'ax50-roam OK'
