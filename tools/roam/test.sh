@@ -48,18 +48,19 @@ remove="dev=0 GSW_MAC_TABLE_ENTRY_REMOVE nFId=0 nMAC=$MAC"
 connect() { check "$1" wlan2.0 AP-STA-CONNECTED "$MAC"; }
 disconnect() { check "$1" wlan0.0 AP-STA-DISCONNECTED "$MAC"; }
 connect "$remove"
-(PORT=0x0 connect '')
-(PORT=0x3 connect '')
-(UPLINK=3 PORT=0x3 connect "$remove")
-(UPLINK=0 connect '')
-(AUTH=no connect '')
-(STATIC=TRUE connect '')
-(FOUND=0 connect '')
-(QUERY_RC=1 connect '')
-(PORT=0x0 disconnect '')
-(PORT=0x0 RADIO=none disconnect "$remove")
-(PORT=0x0 RADIO=none FAIL_RADIO=wlan2.0 disconnect '')
-(RADIO=none disconnect '')
+# ash в BusyBox 1.30 не экспортирует присваивания перед вызовом функции.
+(export PORT=0x0; connect '')
+(export PORT=0x3; connect '')
+(export UPLINK=3 PORT=0x3; connect "$remove")
+(export UPLINK=0; connect '')
+(export AUTH=no; connect '')
+(export STATIC=TRUE; connect '')
+(export FOUND=0; connect '')
+(export QUERY_RC=1; connect '')
+(export PORT=0x0; disconnect '')
+(export PORT=0x0 RADIO=none; disconnect "$remove")
+(export PORT=0x0 RADIO=none FAIL_RADIO=wlan2.0; disconnect '')
+(export RADIO=none; disconnect '')
 check '' wlan2.0 AP-STA-CONNECTED 'bad-address'
 check '' wlan2.0 AP-ENABLED "$MAC"
 check '' wlan2.1 AP-STA-CONNECTED "$MAC"
